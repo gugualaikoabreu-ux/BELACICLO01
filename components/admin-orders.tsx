@@ -48,6 +48,7 @@ export function AdminOrders() {
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [message, setMessage] = useState("");
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"confirm" | "cancel" | "review" | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
 
   async function refresh() {
@@ -85,6 +86,7 @@ export function AdminOrders() {
   async function confirmPayment(order: OrderRow) {
     if (!window.confirm(`Confirme somente depois de verificar no extrato da conta recebedora que o PIX de ${formatCurrency(order.total)} entrou para o pedido ${order.number}.`)) return;
     setBusyOrderId(order.id);
+    setBusyAction("confirm");
     setMessage("");
     try {
       const response = await fetch(`/api/admin/orders/${order.id}/confirm-payment`, {
@@ -99,6 +101,33 @@ export function AdminOrders() {
       setMessage("Não foi possível confirmar o pagamento.");
     } finally {
       setBusyOrderId(null);
+      setBusyAction(null);
+    }
+  }
+
+  async function cancelOrder(order: OrderRow) {
+    const confirmed = window.confirm(
+      `Cancelar o pedido ${order.number}? O pagamento pendente será expirado, e as unidades reservadas e o cupom serão liberados. Confira o extrato da conta recebedora antes: se o PIX já entrou, não cancele sem tratar o estorno.`,
+    );
+    if (!confirmed) return;
+
+    setBusyOrderId(order.id);
+    setBusyAction("cancel");
+    setMessage("");
+    try {
+      const response = await fetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "CANCELLED", note: "Pedido cancelado pelo administrador." }),
+      });
+      const data = await response.json();
+      setMessage(data.message ?? (response.ok ? "Pedido cancelado; estoque e cupom foram liberados." : "Não foi possível cancelar o pedido."));
+      if (response.ok) await refresh();
+    } catch {
+      setMessage("Não foi possível cancelar o pedido.");
+    } finally {
+      setBusyOrderId(null);
+      setBusyAction(null);
     }
   }
 
@@ -106,6 +135,7 @@ export function AdminOrders() {
     const note = reviewNotes[order.id]?.trim() ?? "";
     if (status === "UNIDENTIFIED" && note.length < 3) { setMessage("Informe o motivo pelo qual o pagamento não foi identificado."); return; }
     setBusyOrderId(order.id);
+    setBusyAction("review");
     setMessage("");
     try {
       const response = await fetch(`/api/admin/orders/${order.id}/payment-review`, {
@@ -120,6 +150,7 @@ export function AdminOrders() {
       setMessage("Não foi possível atualizar a conferência do pagamento.");
     } finally {
       setBusyOrderId(null);
+      setBusyAction(null);
     }
   }
 
@@ -166,12 +197,16 @@ export function AdminOrders() {
                     {order.paymentStatus !== "PROOF_RECEIVED" && <button className="button button-outline" disabled={busyOrderId === order.id} onClick={() => void updatePaymentReview(order, "PROOF_RECEIVED")}>Marcar comprovante recebido</button>}
                     {order.paymentStatus !== "UNIDENTIFIED" && <button className="button button-outline" disabled={busyOrderId === order.id || (reviewNotes[order.id]?.trim().length ?? 0) < 3} onClick={() => void updatePaymentReview(order, "UNIDENTIFIED")}>Marcar pagamento não identificado</button>}
                     <button className="button button-dark" disabled={busyOrderId === order.id} onClick={() => void confirmPayment(order)}>
-                    {busyOrderId === order.id ? "Confirmando…" : "Confirmar PIX recebido"}
+                    {busyOrderId === order.id && busyAction === "confirm" ? "Confirmando…" : "Confirmar PIX recebido"}
                     </button>
+                    {order.status !== "CANCELLED" && <button className="button button-outline admin-cancel-order" type="button" disabled={busyOrderId === order.id} onClick={() => void cancelOrder(order)}>
+                      {busyOrderId === order.id && busyAction === "cancel" ? "Cancelando…" : "Cancelar pedido"}
+                    </button>}
                   </div>
                 </div>
               )}
               {order.paymentStatus === "APPROVED" && order.status === "CANCELLED" && <div className="checkout-status"><b>Pagamento confirmado depois do cancelamento — revisão obrigatória</b><p>Não separe nem envie este pedido. Confira o caso e faça contato com o cliente pelo canal oficial.</p></div>}
+              {order.paymentStatus === "APPROVED" && order.status !== "CANCELLED" && <p className="admin-cancel-note">Pedido pago: o cancelamento exige tratar o estorno antes.</p>}
               <form className="admin-order-form" onSubmit={(event) => void update(event, order)}>
                 <label>Atualizar status<select name="status" defaultValue=""><option value="">Manter status</option><option value="PREPARING">Em preparação</option><option value="SHIPPED">Enviado</option><option value="DELIVERED">Entregue</option><option value="CANCELLED">Cancelado</option></select></label>
                 <label>Código Correios<input name="trackingCode" defaultValue={order.trackingCode ?? ""}/></label>

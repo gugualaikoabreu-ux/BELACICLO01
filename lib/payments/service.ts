@@ -1,4 +1,4 @@
-import { getManualPixKey, getManualPixMerchantName, ManualPixProvider } from "./manual-pix-provider.ts";
+import { getManualPixMerchantName, ManualPixProvider } from "./manual-pix-provider.ts";
 
 export async function renderPixQrCodeDataUrl(copyPaste: string) {
   const { default: QRCode } = await import("qrcode");
@@ -7,10 +7,6 @@ export async function renderPixQrCodeDataUrl(copyPaste: string) {
 
 export function getConfiguredPaymentProvider() {
   return new ManualPixProvider();
-}
-
-export function getManualPixRecipientKey() {
-  return getManualPixKey();
 }
 
 export function getManualPixRecipientName() {
