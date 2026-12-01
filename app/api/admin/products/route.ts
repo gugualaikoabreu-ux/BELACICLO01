@@ -44,13 +44,19 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (!await isAdminRequest(request)) return Response.json({ message: "Acesso restrito." }, { status: 401 });
+  let stage = "rate_limit";
   try {
     if (!await enforceRateLimit("admin-products", requestIp(request), 60, 60)) return Response.json({ message: "Limite temporário excedido." }, { status: 429 });
+    stage = "validate_payload";
     const parsed = createSchema.safeParse(await request.json());
     if (!parsed.success) return Response.json({ message: "Dados de produto inválidos.", fields: parsed.error.flatten().fieldErrors }, { status: 400 });
     const { priceCents, promotionalPriceCents, images, variants, relatedIds, ...data } = parsed.data;
     if (promotionalPriceCents != null && promotionalPriceCents >= priceCents) return Response.json({ message: "O preço promocional precisa ser menor que o preço oficial." }, { status: 400 });
     const db = getDb();
+    stage = "check_slug";
+    const existing = await db.product.findUnique({ where: { slug: data.slug }, select: { id: true } });
+    if (existing) return Response.json({ message: "Este identificador URL já está sendo usado. Escolha outro identificador para o produto." }, { status: 409 });
+    stage = "save_product";
     const product = await db.$transaction(async (tx) => {
       const categoryRef = await tx.category.upsert({
         where: { slug: categorySlug(data.category, data.department) },
@@ -74,5 +80,16 @@ export async function POST(request: Request) {
       return created;
     });
     return Response.json({ product }, { status: 201 });
-  } catch { return Response.json({ message: "Não foi possível criar o produto. Verifique se o slug e as relações são únicos e válidos." }, { status: 400 }); }
+  } catch (error) {
+    const errorCode = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code).slice(0, 40) : null;
+    console.error("[admin-products] create failed", {
+      stage,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorCode,
+    });
+    if (errorCode === "P2002") return Response.json({ message: "Este identificador URL já está sendo usado. Escolha outro identificador para o produto." }, { status: 409 });
+    if (errorCode === "P2003") return Response.json({ message: "Não foi possível relacionar o produto aos dados atuais da loja. Atualize o painel e tente novamente." }, { status: 409 });
+    if (errorCode === "P2021" || errorCode === "P2022") return Response.json({ message: "O banco da loja está sem uma tabela ou coluna necessária para cadastrar produtos. A equipe precisa atualizar o schema do banco." }, { status: 503 });
+    return Response.json({ message: "Não foi possível gravar o produto no banco agora. Os dados preenchidos foram mantidos; tente novamente em instantes." }, { status: 503 });
+  }
 }

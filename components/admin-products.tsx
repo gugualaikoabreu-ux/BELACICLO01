@@ -7,6 +7,50 @@ type ProductDepartment = "FEMININA" | "INFANTIL";
 type VariantRow = { id: string; size: string | null; color: string | null; stock: number; reserved: number; active: boolean; movements: { delta: number; reason: string; createdAt: string }[] };
 type ProductRow = { id: string; slug: string; name: string; description: string; department: ProductDepartment; category: string; price: number; promotionalPrice: number | null; active: boolean; demo: boolean; weightGrams: number | null; lengthCm: number | null; widthCm: number | null; heightCm: number | null; variants: VariantRow[]; images: { id: string; url: string; alt: string; position: number }[] };
 
+async function readApiResponse(response: Response) {
+  try {
+    return await response.json() as { message?: string; fields?: Record<string, string[]>; url?: string };
+  } catch {
+    return { message: `O servidor não conseguiu responder ao cadastro (HTTP ${response.status}). Tente novamente em instantes.` };
+  }
+}
+
+function productValidationMessage(data: { message?: string; fields?: Record<string, string[]> }) {
+  if (!data.fields) return data.message ?? "Confira os dados obrigatórios do produto.";
+  const fieldNames: Record<string, string> = {
+    slug: "identificador URL",
+    name: "nome",
+    department: "departamento",
+    description: "descrição",
+    category: "categoria",
+    priceCents: "preço oficial",
+    promotionalPriceCents: "preço promocional",
+    weightGrams: "peso",
+    lengthCm: "comprimento",
+    widthCm: "largura",
+    heightCm: "altura",
+    images: "fotos",
+    variants: "tamanhos e estoque",
+  };
+  const invalidFields = Object.entries(data.fields)
+    .filter(([, messages]) => messages.length > 0)
+    .map(([field]) => fieldNames[field] ?? field);
+  return invalidFields.length
+    ? `Revise estes campos: ${invalidFields.join(", ")}.`
+    : data.message ?? "Confira os dados obrigatórios do produto.";
+}
+
+function normalizeProductSlug(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120)
+    .replace(/-+$/g, "");
+}
+
 export function AdminProducts() {
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [message, setMessage] = useState("");
@@ -51,11 +95,19 @@ export function AdminProducts() {
     const stock = Number(form.get("stock"));
     const imageUrls = String(form.get("imageUrl")).split(",").map((url) => url.trim()).filter(Boolean);
     const files = form.getAll("imageFiles").filter((value): value is File => value instanceof File && value.size > 0);
-    const name = String(form.get("name"));
+    const name = String(form.get("name")).trim();
+    const slug = normalizeProductSlug(String(form.get("slug") || name));
+    const slugInput = formElement.elements.namedItem("slug");
+    if (slugInput instanceof HTMLInputElement) slugInput.value = slug;
+    if (!slug) {
+      setMessage("Informe um nome que possa virar o identificador do produto.");
+      setBusy(false);
+      return;
+    }
     const color = String(form.get("color")).trim();
     const numberOrNull = (key: string) => String(form.get(key)).trim() ? Number(form.get(key)) : null;
     const payload = {
-      slug: form.get("slug"), name, department: form.get("department"), description: form.get("description"), category: form.get("category"),
+      slug, name, department: form.get("department"), description: form.get("description"), category: form.get("category"),
       priceCents: Math.round(Number(form.get("price")) * 100),
       promotionalPriceCents: String(form.get("promotionalPrice")).trim() ? Math.round(Number(form.get("promotionalPrice")) * 100) : null,
       weightGrams: numberOrNull("weightGrams"), lengthCm: numberOrNull("lengthCm"), widthCm: numberOrNull("widthCm"), heightCm: numberOrNull("heightCm"),
@@ -68,7 +120,7 @@ export function AdminProducts() {
         const uploadForm = new FormData(); uploadForm.append("file", file);
         try {
           const uploadResponse = await fetch("/api/admin/media", { method: "POST", body: uploadForm });
-          const uploadData = await uploadResponse.json();
+          const uploadData = await readApiResponse(uploadResponse);
           if (!uploadResponse.ok) {
             setMessage(uploadData.message ?? "Não foi possível salvar as fotos selecionadas. O produto não foi cadastrado.");
             return;
@@ -81,15 +133,17 @@ export function AdminProducts() {
       }
       payload.images = imageUrls.map((url, position) => ({ url, alt: `${name} — imagem ${position + 1}`, position }));
       const response = await fetch("/api/admin/products", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      const data = await response.json();
+      const data = await readApiResponse(response);
       if (response.ok) {
         formElement.reset();
         await refresh();
         setMessage(data.message ?? "Produto cadastrado.");
       } else {
-        setMessage(data.message ?? "Não foi possível salvar o produto.");
+        setMessage(response.status === 400 ? productValidationMessage(data) : data.message ?? "Não foi possível salvar o produto.");
       }
-    } catch { setMessage("Não foi possível salvar o produto."); }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Não foi possível salvar o produto. Confira a conexão e tente novamente.");
+    }
     finally { setBusy(false); }
   }
 
@@ -182,11 +236,16 @@ export function AdminProducts() {
   }
 
   return <div className="admin-content">
-    <form className="admin-form" onSubmit={create}>
+    <form className="admin-form" onSubmit={create} onInvalidCapture={(event) => {
+      const field = event.target;
+      if (!(field instanceof HTMLElement)) return;
+      const label = field.closest("label")?.childNodes[0]?.textContent?.trim();
+      if (label) setMessage(`Preencha o campo obrigatório: ${label}.`);
+    }}>
       <h2>Novo produto</h2>
       <div className="admin-form-grid">
         <label>Nome<input name="name" required maxLength={140}/></label>
-        <label>Identificador URL<input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="nome-da-peca"/></label>
+        <label>Identificador URL (opcional; criado pelo nome)<input name="slug" maxLength={120} placeholder="nome-da-peca"/></label>
         <label>Departamento<select name="department" defaultValue="FEMININA"><option value="FEMININA">Moda feminina</option><option value="INFANTIL">Moda infantil</option></select></label>
         <label>Categoria<input name="category" required maxLength={80} placeholder="Alfaiataria"/></label>
         <label>Preço oficial (R$)<input name="price" type="number" step="0.01" min="0.01" required/></label>
@@ -203,7 +262,7 @@ export function AdminProducts() {
         <label>Altura (cm)<input name="heightCm" type="number" min="1"/></label>
       </div>
       <p className="form-feedback">Para cotar PAC e SEDEX, informe o peso e as dimensões reais da embalagem pronta para envio. Não use estimativas; sem esses dados, o frete ficará a combinar.</p>
-      <button className="button button-dark" disabled={busy}>{busy ? "Salvando…" : "Cadastrar produto"} →</button>
+      <button className="button button-dark" disabled={busy}>{busy ? "Salvando…" : "Salvar produto"} →</button>
       <p className="form-feedback">O produto fica inativo até a ativação manual. O estoque inicial e os ajustes ficam registrados no histórico.</p>
     </form>
     <p className="form-feedback" aria-live="polite">{message}</p>
